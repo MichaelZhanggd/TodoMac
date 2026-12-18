@@ -148,7 +148,7 @@ final class TodoStore {
         let before = try checkpoint()
         let wasCompleted = todo.completedAt != nil
         todo.completedAt = completed ? .now : nil
-        try save(before: before, action: "更改完成状态")
+        try save(before: before, action: completed ? "完成待办" : "恢复待办")
         if completed && !wasCompleted { TaskSound.play("Glass") }
         await notifications?.sync(todo)
     }

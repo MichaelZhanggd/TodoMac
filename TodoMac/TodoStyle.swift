@@ -1,7 +1,18 @@
+import AppKit
 import SwiftUI
 
 enum TodoStyle {
-    static let accent = Color(red: 0.40, green: 0.50, blue: 0.69)
+    static let accent = adaptive(light: (0.25, 0.34, 0.47), dark: (0.66, 0.75, 0.88))
+    static let overdue = adaptive(light: (0.65, 0.24, 0.19), dark: (1.00, 0.58, 0.52))
+
+    private static func adaptive(
+        light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)
+    ) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        })
+    }
 
     static func motion(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .smooth(duration: 0.22, extraBounce: 0)
@@ -9,8 +20,14 @@ enum TodoStyle {
 
     static func canvas(_ scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.12, green: 0.13, blue: 0.15)
-            : Color(red: 0.985, green: 0.983, blue: 0.975)
+            ? Color(red: 0.125, green: 0.122, blue: 0.118)
+            : Color(red: 0.977, green: 0.967, blue: 0.947)
+    }
+
+    static func composerSurface(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.172, green: 0.168, blue: 0.160)
+            : Color(red: 0.997, green: 0.992, blue: 0.979)
     }
 
     static func reminderText(_ date: Date, relativeTo now: Date) -> String {
@@ -36,8 +53,7 @@ struct TodoReminderBadge: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let overdue = !completed && date < timeline.date
-            let today = Calendar.current.isDate(date, inSameDayAs: timeline.date)
-            let color: Color = completed ? .secondary : overdue ? .red : today ? .orange : TodoStyle.accent
+            let color: Color = completed ? .secondary : overdue ? TodoStyle.overdue : .secondary
             Text(completed ? date.formatted(date: .abbreviated, time: .shortened) : TodoStyle.reminderText(date, relativeTo: timeline.date))
                 .font(.system(size: 11))
                 .monospacedDigit()
@@ -108,10 +124,10 @@ struct TodoTaskRow: View {
                     if let date = todo.reminderAt {
                         TodoReminderBadge(date: date, completed: todo.completedAt != nil)
                     } else {
-                        Label("日期", systemImage: "plus")
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: 11))
+                        Image(systemName: "calendar.badge.plus")
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 24)
                     }
                 }
                 .frame(minHeight: 28)
@@ -137,8 +153,9 @@ struct TodoTaskRow: View {
             .help("更多操作")
             .accessibilityLabel("\(todo.title)的更多操作")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 6)
         .padding(.vertical, 10)
+        .frame(minHeight: 50)
         .contentShape(Rectangle())
         .background(hovered ? TodoStyle.accent.opacity(0.045) : .clear, in: .rect(cornerRadius: 8))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
@@ -276,7 +293,6 @@ struct TodoComposer: View {
     @Binding var text: String
     let onSubmit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var focused: Bool
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -288,7 +304,7 @@ struct TodoComposer: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(isEmpty ? Color.secondary : TodoStyle.accent)
                     .frame(width: 29, height: 29)
-                    .background(.primary.opacity(0.055), in: .circle)
+                    .background(TodoStyle.accent.opacity(0.08), in: .rect(cornerRadius: 7))
             }
             .buttonStyle(.plain)
             .disabled(isEmpty)
@@ -300,17 +316,12 @@ struct TodoComposer: View {
                 .onSubmit { if !isEmpty { onSubmit() } }
             Image(systemName: "return")
                 .font(.system(size: 13))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 13)
         .padding(.vertical, 8)
-        .background {
-            if reduceTransparency {
-                RoundedRectangle(cornerRadius: 10).fill(TodoStyle.canvas(colorScheme))
-            } else {
-                RoundedRectangle(cornerRadius: 10).fill(.regularMaterial)
-            }
-        }
+        .background(TodoStyle.composerSurface(colorScheme), in: .rect(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(focused ? TodoStyle.accent.opacity(0.65) : Color.primary.opacity(0.09), lineWidth: focused ? 1.5 : 1)
@@ -331,7 +342,7 @@ struct TodoEmptyState: View {
                 .accessibilityHidden(true)
             Text("从一件小事开始")
                 .font(.system(size: 16, weight: .medium))
-            Text("在上方添加你的第一条待办")
+            Text("在上方输入待办，按回车添加。")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         }
@@ -341,6 +352,7 @@ struct TodoEmptyState: View {
 }
 
 struct ListIconPicker: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: String
     private let icons: [(symbol: String, title: String)] = [
         ("list.bullet", "清单"), ("briefcase", "工作"), ("house", "生活"),
@@ -357,7 +369,7 @@ struct ListIconPicker: View {
                 Button { selection = icon.symbol } label: {
                     Image(systemName: icon.symbol)
                         .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(selection == icon.symbol ? Color.white : TodoStyle.accent)
+                        .foregroundStyle(selection == icon.symbol ? TodoStyle.canvas(colorScheme) : TodoStyle.accent)
                         .frame(maxWidth: .infinity, minHeight: 38)
                         .background(selection == icon.symbol ? TodoStyle.accent : TodoStyle.accent.opacity(0.08), in: .rect(cornerRadius: 10))
                 }
