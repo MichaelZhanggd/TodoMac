@@ -12,7 +12,7 @@ enum TodoFilter {
             }
             switch selection {
             case today:
-                return todo.completedAt == nil && todo.reminderAt.map { calendar.isDate($0, inSameDayAs: now) } == true
+                return todo.reminderAt.map { calendar.isDate($0, inSameDayAs: now) } == true
             case overdue:
                 return todo.completedAt == nil && todo.reminderAt.map { $0 < now } == true
             default:

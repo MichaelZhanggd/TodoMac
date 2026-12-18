@@ -7,8 +7,8 @@ enum AppTheme: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .system: "跟随系统"
-        case .light: "白色"
-        case .dark: "黑色"
+        case .light: "瓷白"
+        case .dark: "炭黑"
         }
     }
     var appearance: NSAppearance? {

@@ -31,6 +31,9 @@ struct MainView: View {
     @State private var completionNotice: UUID?
     @FocusState private var editorTitleFocused: Bool
     @State private var searchText = ""
+    @State private var showSearch = false
+    @State private var captureListID: UUID?
+    @FocusState private var searchFocused: Bool
     @State private var filterDate = Date()
     @State private var newTaskListID: UUID?
     @State private var canUndoTask = false
@@ -45,8 +48,10 @@ struct MainView: View {
 
     private var store: TodoStore { TodoStore(context: modelContext, notifications: notifications, undoManager: undoManager, onUndoError: { errorMessage = $0.localizedDescription }) }
     private var selectedList: TodoList? { lists.first { $0.id.uuidString == selectedListID } }
-    private var selection: Binding<String?> {
-        Binding(get: { selectedListID }, set: { selectedListID = $0 ?? ""; searchText = "" })
+    private var selectionTitle: String {
+        if selectedListID == TodoFilter.today { return "今天" }
+        if selectedListID == TodoFilter.overdue { return "已逾期" }
+        return selectedList?.name ?? "今天"
     }
     private var allowsReordering: Bool { selectedList != nil && !isSearching && !isSmartList }
     private var canReorder: Bool { allowsReordering && selectedList?.manualOrderEnabled == true }
@@ -59,11 +64,7 @@ struct MainView: View {
     private var todos: [TodoItem] { TodoFilter.items(allTodos, selection: selectedListID, query: searchText, now: filterDate) }
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
-            detail
-        }
+        detail
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSUndoManagerCheckpoint)) { _ in
             canUndoTask = undoManager?.canUndo ?? false
             if undoManager?.undoActionName != "完成待办" { completionNotice = nil }
@@ -73,7 +74,6 @@ struct MainView: View {
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled && completionNotice == notice { completionNotice = nil }
         }
-        .searchable(text: $searchText, prompt: "搜索全部清单的标题与备注")
         .onChange(of: searchText) { _, text in
             dragState.reset()
             if !text.isEmpty { showCompleted = true }
@@ -81,27 +81,40 @@ struct MainView: View {
         .onChange(of: selectedListID) { _, _ in
             dragState.reset()
             completionNotice = nil
+            captureListID = nil
+            showCompleted = false
         }
         .onChange(of: openTodos.map(\.id)) { _, _ in dragState.reset() }
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { filterDate = $0 }
         .tint(TodoStyle.accent)
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(minWidth: 580, minHeight: 470)
+        .focusedSceneValue(\.todoWindowCommands, windowActions)
+        .toolbar(removing: .title)
+        .toolbarBackground(TodoStyle.toolbar, for: .windowToolbar)
+        .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("撤销任务操作", systemImage: "arrow.uturn.backward") {
-                    undoLatestTaskAction()
-                }
-                .disabled(!canUndoTask)
-                .help("撤销最近一次任务或清单操作（⌘Z）")
-                Button("新建待办", systemImage: "plus") { openTodoEditor(nil) }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .disabled(lists.isEmpty)
-                    .help("新建待办（⌘N）")
+            ToolbarItem(placement: .navigation) {
+                viewSelector
             }
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    openSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .help("搜索全部清单（⌘F）")
+                .accessibilityLabel("搜索全部清单")
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .primaryAction) {
+                moreMenu
+            }
+            .sharedBackgroundVisibility(.hidden)
         }
         .onChange(of: lists.map(\.id), initial: true) { _, ids in
             if !isSmartList && !ids.contains(where: { $0.uuidString == selectedListID }) {
-                selectedListID = ids.first?.uuidString ?? ""
+                selectedListID = TodoFilter.today
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -131,224 +144,261 @@ struct MainView: View {
                 try TodoStore(context: modelContext).ensureDefaultList()
                 undoManager?.levelsOfUndo = 50
                 await notifications.reconcile(try store.allTodos())
-                if selectedListID.isEmpty { selectedListID = lists.first?.id.uuidString ?? "" }
+                if selectedListID.isEmpty { selectedListID = TodoFilter.today }
             } catch { errorMessage = error.localizedDescription }
         }
     }
 
-    private var sidebar: some View {
-        List(selection: selection) {
-            Section {
-                smartRow("今天", icon: "calendar", id: TodoFilter.today)
-                smartRow("已逾期", icon: "clock.badge.exclamationmark", id: TodoFilter.overdue)
-            }
-            Section {
+    private var windowActions: TodoWindowActions {
+        guard !showEditor && !showNewList && renamingList == nil else {
+            return TodoWindowActions()
+        }
+        var actions = TodoWindowActions(newList: addList, search: openSearch)
+        if !lists.isEmpty { actions.newTask = { openTodoEditor(nil) } }
+        return actions
+    }
+
+    private var viewSelector: some View {
+        Menu {
+            viewChoice("今天", icon: "calendar", id: TodoFilter.today)
+            viewChoice("已逾期", icon: "clock.badge.exclamationmark", id: TodoFilter.overdue)
+            if !lists.isEmpty {
+                Divider()
                 ForEach(lists) { list in
-                    sidebarRow(
-                        list.name,
-                        icon: list.displayedIcon,
-                        id: list.id.uuidString,
-                        count: allTodos.filter { $0.list?.id == list.id && $0.completedAt == nil }.count
-                    )
-                    .contextMenu {
-                        Button("重命名") { iconOnly = false; listName = list.name; listIcon = list.displayedIcon; renamingList = list }
-                        Button("更换图标…") { iconOnly = true; listName = list.name; listIcon = list.displayedIcon; renamingList = list }
-                        Button("删除清单", role: .destructive) { deletingList = list }
+                    viewChoice(list.name, icon: list.displayedIcon, id: list.id.uuidString)
+                }
+            }
+            Divider()
+            Button("新建清单…", systemImage: "plus", action: addList)
+        } label: {
+            Text(selectionTitle)
+                .font(.system(size: 14, weight: .semibold))
+                .lineLimit(1)
+        }
+        .help("切换视图或清单")
+        .accessibilityLabel("切换视图或清单：\(selectionTitle)")
+    }
+
+    private func viewChoice(_ title: String, icon: String, id: String) -> some View {
+        Button {
+            closeSearch()
+            selectedListID = id
+        } label: {
+            Label(title, systemImage: selectedListID == id ? "checkmark" : icon)
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button("新建待办…", systemImage: "plus") { openTodoEditor(nil) }
+                .disabled(lists.isEmpty)
+            Button("撤销任务操作", systemImage: "arrow.uturn.backward", action: undoLatestTaskAction)
+                .disabled(!canUndoTask)
+            if let list = selectedList {
+                Divider()
+                Menu("待办排序", systemImage: "arrow.up.arrow.down") {
+                    Button { setSort(list, manual: false) } label: {
+                        Label("创建时间（最新在前）", systemImage: canReorder ? "clock" : "checkmark")
+                    }
+                    Button { setSort(list, manual: true) } label: {
+                        Label("手动排序", systemImage: canReorder ? "checkmark" : "arrow.up.arrow.down")
                     }
                 }
-            } header: {
-                Text("我的清单")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 13)
-                    .padding(.bottom, 4)
+                Button("重命名清单…") { editList(list, iconOnly: false) }
+                Button("更换清单图标…") { editList(list, iconOnly: true) }
+                Button("删除清单…", role: .destructive) { deletingList = list }
             }
+            Divider()
+            SettingsLink { Label("设置…", systemImage: "gearshape") }
+        } label: {
+            Image(systemName: "ellipsis")
         }
-        .listStyle(.sidebar)
-        .navigationTitle("待办")
-        .navigationSplitViewColumnWidth(min: 175, ideal: 200, max: 260)
-        .safeAreaInset(edge: .bottom) {
-            Button {
-                listName = ""
-                listIcon = "list.bullet"
-                iconOnly = false
-                showNewList = true
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(width: 18, height: 24)
-                    Text("新建清单").font(.system(size: 13))
-                    Spacer()
-                }
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(16)
-        }
+        .menuIndicator(.hidden)
+        .help("更多操作")
+        .accessibilityLabel("更多操作")
+    }
+
+    private func addList() {
+        listName = ""
+        listIcon = "list.bullet"
+        iconOnly = false
+        showNewList = true
+    }
+
+    private func editList(_ list: TodoList, iconOnly: Bool) {
+        self.iconOnly = iconOnly
+        listName = list.name
+        listIcon = list.displayedIcon
+        renamingList = list
     }
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if notifications.permissionDenied {
-                HStack(spacing: 10) {
-                    Image(systemName: "bell.slash").foregroundStyle(TodoStyle.accent)
-                    Text("通知未开启，待办会保存但不会弹出提醒")
-                    Spacer(minLength: 8)
-                    Button("打开系统设置") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") {
-                            NSWorkspace.shared.open(url)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if showSearch { searchBox.padding(.bottom, 16) }
+                Text(dateCaption)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(TodoStyle.secondary)
+                    .padding(.bottom, 8)
+                Text(displayTitle)
+                    .font(.system(size: 36, weight: .semibold))
+                    .tracking(-0.8)
+                    .foregroundStyle(TodoStyle.ink)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 16)
+
+                capture.padding(.bottom, 5)
+
+                if completionNotice != nil && undoManager?.undoActionName == "完成待办" && canUndoTask {
+                    HStack(spacing: 8) {
+                        Label("待办已完成", systemImage: "checkmark")
+                            .font(.callout)
+                            .foregroundStyle(TodoStyle.secondary)
+                        Button("撤销", action: undoLatestTaskAction)
+                            .buttonStyle(.borderless)
+                            .font(.callout)
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.borderless)
+                    .padding(.bottom, 8)
                 }
-                .font(.system(size: 12))
-                .padding(12)
-                .background(TodoStyle.accent.opacity(0.06), in: .rect(cornerRadius: 10))
-                .padding(.horizontal, 32)
-                .padding(.top, 12)
-            }
-            if let message = notifications.failureMessage {
-                Text(message).font(.caption).foregroundStyle(.red).padding(12)
-            }
-            if selectedList != nil || isSmartList || isSearching {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(displayTitle)
-                            .font(.system(size: 34, weight: .semibold))
-                            .tracking(-0.9)
-                            .contentTransition(.opacity)
-                            .animation(motion, value: displayTitle)
-                            .lineLimit(2)
-                        HStack(spacing: 10) {
-                            Text(listSummary)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            Spacer()
-                            if let list = selectedList, !isSearching {
-                                Menu {
-                                    Button { setSort(list, manual: false) } label: {
-                                        Label("创建时间（最新在前）", systemImage: list.manualOrderEnabled == true ? "clock" : "checkmark")
-                                    }
-                                    Button { setSort(list, manual: true) } label: {
-                                        Label("手动排序", systemImage: list.manualOrderEnabled == true ? "checkmark" : "arrow.up.arrow.down")
-                                    }
-                                } label: {
-                                    Text(canReorder ? "手动排序" : "最新在前").font(.system(size: 12))
-                                }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize()
-                                .help("选择待办排序方式；手动模式可拖拽调整")
+
+                if notifications.permissionDenied {
+                    HStack(spacing: 8) {
+                        Label("通知未开启，待办会保存但不会弹出提醒", systemImage: "bell.slash")
+                        Spacer(minLength: 8)
+                        Button("打开系统设置") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") {
+                                NSWorkspace.shared.open(url)
                             }
                         }
+                        .buttonStyle(.borderless)
                     }
-                    .padding(.top, 32)
-                    .padding(.bottom, 18)
-
-                    capture
-                        .padding(.bottom, 14)
-
-                    if completionNotice != nil && undoManager?.undoActionName == "完成待办" && canUndoTask {
-                        HStack(spacing: 8) {
-                            Label("待办已完成", systemImage: "checkmark")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button("撤销", action: undoLatestTaskAction)
-                                .buttonStyle(.borderless)
-                                .font(.callout)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.bottom, 10)
-                    }
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if todos.isEmpty {
-                                emptyState
-                            } else {
-                                if openTodos.isEmpty {
-                                    Text("待办已全部完成")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(.secondary)
-                                        .padding(20)
-                                }
-                                ForEach(openTodos) { todo in
-                                    VStack(spacing: 0) {
-                                        todoRow(todo)
-                                        Divider().opacity(0.55).padding(.leading, 53)
-                                    }
-                                    .transition(rowTransition)
-                                }
-                                if !completedTodos.isEmpty {
-                                    DisclosureGroup(isExpanded: $showCompleted) {
-                                        ForEach(completedTodos) { todo in todoRow(todo).transition(rowTransition) }
-                                    } label: {
-                                        Text("已完成 \(completedTodos.count)")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .tint(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.top, 18)
-                                }
-                            }
-                        }
-                        .padding(.bottom, 20)
-                        .animation(motion, value: openTodos.map(\.id))
-                        .animation(motion, value: completedTodos.map(\.id))
-                        .animation(motion, value: showCompleted)
-                        .animation(motion, value: dragState.target)
-                        .animation(motion, value: dragState.after)
-                        // Selection changes should not animate old rows into a different list.
-                        .id(selectedListID)
-                    }
-                    .scrollIndicators(.automatic)
-
+                    .font(.caption)
+                    .foregroundStyle(TodoStyle.secondary)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 32)
-                .frame(maxWidth: 760)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else {
-                ContentUnavailableView("选择或添加一个清单", systemImage: "list.bullet")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let message = notifications.failureMessage {
+                    Text(message).font(.caption).foregroundStyle(.red).padding(.vertical, 8)
+                }
+
+                if todos.isEmpty {
+                    emptyState
+                } else {
+                    ForEach(openTodos) { todo in
+                        VStack(spacing: 0) {
+                            todoRow(todo)
+                            Rectangle()
+                                .fill(TodoStyle.hairline)
+                                .frame(height: 1)
+                                .padding(.leading, 35)
+                                .accessibilityHidden(true)
+                        }
+                        .transition(rowTransition)
+                    }
+                    if !completedTodos.isEmpty {
+                        DisclosureGroup(isExpanded: $showCompleted) {
+                            ForEach(completedTodos) { todo in todoRow(todo).transition(rowTransition) }
+                        } label: {
+                            Text("已完成 · \(completedTodos.count)")
+                                .font(.system(size: 13))
+                                .foregroundStyle(TodoStyle.secondary)
+                        }
+                        .tint(TodoStyle.secondary)
+                        .padding(.top, 25)
+                    }
+                }
             }
+            .padding(.vertical, 43)
+            .padding(.horizontal, 28)
+            .frame(maxWidth: 696)
+            .frame(maxWidth: .infinity, alignment: .top)
+            .animation(motion, value: openTodos.map(\.id))
+            .animation(motion, value: completedTodos.map(\.id))
+            .animation(motion, value: showCompleted)
+            .animation(motion, value: dragState.target)
+            .animation(motion, value: dragState.after)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .scrollIndicators(.automatic)
         .background(TodoStyle.canvas(colorScheme))
-        .navigationTitle(displayTitle)
     }
 
-    private var listSummary: String {
-        if isSearching { return "\(todos.count) 项匹配" }
-        if selectedListID == TodoFilter.today {
-            let day = filterDate.formatted(.dateTime.month(.defaultDigits).day().weekday(.wide)
-                .locale(Locale(identifier: "zh-Hans")))
-            return "\(day) · \(openTodos.count) 项待办"
+    private var dateCaption: String {
+        let parts = Calendar.current.dateComponents([.month, .day], from: filterDate)
+        let week = filterDate.formatted(.dateTime.weekday(.wide).locale(Locale(identifier: "zh-Hans")))
+        return "\(parts.month ?? 1) 月 \(parts.day ?? 1) 日 · \(week)"
+    }
+
+    private var searchBox: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("搜索全部清单的标题与备注", text: $searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .onExitCommand(perform: closeSearch)
+            Button(action: closeSearch) {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭搜索")
         }
-        return "\(openTodos.count) 项待办"
+        .font(.system(size: 14))
+        .foregroundStyle(TodoStyle.ink)
+        .padding(.horizontal, 11)
+        .frame(height: 38)
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(TodoStyle.hairline) }
+        .onAppear { searchFocused = true }
+    }
+
+    private func openSearch() {
+        showSearch = true
+        searchFocused = true
+    }
+
+    private func closeSearch() {
+        searchText = ""
+        showSearch = false
+        searchFocused = false
     }
 
     @ViewBuilder private var capture: some View {
-        if let list = selectedList, !isSearching {
-            TodoComposer(text: draftBinding(for: list.id), onSubmit: { quickAdd(in: list) })
-                .id(list.id)
-        } else if isSmartList && !isSearching {
-            Button { openTodoEditor(nil) } label: {
-                Label("添加待办…", systemImage: "plus")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(TodoStyle.accent)
-                    .padding(.horizontal, 13)
-                    .frame(minHeight: 44)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(TodoStyle.composerSurface(colorScheme), in: .rect(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12)) }
-                    .contentShape(Rectangle())
+        if let list = selectedList, !showSearch, captureListID == list.id {
+            HStack(spacing: 0) {
+                TodoComposer(text: draftBinding(for: list.id), onSubmit: { quickAdd(in: list) })
+                Button {
+                    captureListID = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("收起快速输入")
+                .accessibilityLabel("收起快速输入")
+            }
+            .id(list.id)
+            .onExitCommand { captureListID = nil }
+        } else if !showSearch {
+            Button {
+                if let list = selectedList { captureListID = list.id }
+                else { openTodoEditor(nil) }
+            } label: {
+                HStack(spacing: 11) {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .regular))
+                    Text("添加待办").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text("⌘N")
+                        .font(.system(size: 11))
+                        .foregroundStyle(TodoStyle.secondary)
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(TodoStyle.ink)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(lists.isEmpty)
-            .help("选择清单后添加待办")
+            .help("添加待办；⌘N 打开完整编辑器")
         }
     }
 
@@ -573,34 +623,6 @@ struct MainView: View {
         .background(TodoStyle.canvas(colorScheme))
         .defaultFocus($editorTitleFocused, true)
         .interactiveDismissDisabled(isSaving)
-    }
-
-    private func smartRow(_ title: String, icon: String, id: String) -> some View {
-        sidebarRow(title, icon: icon, id: id,
-                   count: TodoFilter.items(allTodos, selection: id, query: "", now: filterDate).count)
-    }
-
-    private func sidebarRow(_ title: String, icon: String, id: String, count: Int) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(id == TodoFilter.overdue && count > 0 ? TodoStyle.overdue : TodoStyle.accent)
-                .frame(width: 20, height: 24)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.system(size: 14, weight: selectedListID == id ? .semibold : .regular))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if count > 0 {
-                Text("\(count)")
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(count) 项待办")
-            }
-        }
-        .padding(.vertical, 3)
-        .tag(id)
     }
 
     private func quickAdd(in list: TodoList) {

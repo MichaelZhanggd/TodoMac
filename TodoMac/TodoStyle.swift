@@ -2,15 +2,20 @@ import AppKit
 import SwiftUI
 
 enum TodoStyle {
-    static let accent = adaptive(light: (0.25, 0.34, 0.47), dark: (0.66, 0.75, 0.88))
-    static let overdue = adaptive(light: (0.65, 0.24, 0.19), dark: (1.00, 0.58, 0.52))
+    static let ink = adaptive(0xF4F4F5, 0x1D2027)
+    static let secondary = adaptive(0xA9ADB5, 0x646A76)
+    static let hairline = adaptive(0x3A3C42, 0xDFE2E8)
+    static let toolbar = adaptive(0x232427, 0xF3F4F6)
+    static let accent = ink
 
-    private static func adaptive(
-        light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)
-    ) -> Color {
+    private static func rgb(_ value: UInt32) -> (CGFloat, CGFloat, CGFloat) {
+        (CGFloat(value >> 16) / 255, CGFloat((value >> 8) & 255) / 255, CGFloat(value & 255) / 255)
+    }
+
+    private static func adaptive(_ dark: UInt32, _ light: UInt32) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+            let components = rgb(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light)
+            return NSColor(srgbRed: components.0, green: components.1, blue: components.2, alpha: 1)
         })
     }
 
@@ -19,15 +24,16 @@ enum TodoStyle {
     }
 
     static func canvas(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.125, green: 0.122, blue: 0.118)
-            : Color(red: 0.977, green: 0.967, blue: 0.947)
+        canvasColor(scheme: scheme, 0x1C1D20, 0xFCFCFD)
     }
 
     static func composerSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.172, green: 0.168, blue: 0.160)
-            : Color(red: 0.997, green: 0.992, blue: 0.979)
+        canvasColor(scheme: scheme, 0x232427, 0xF3F4F6)
+    }
+
+    private static func canvasColor(scheme: ColorScheme, _ dark: UInt32, _ light: UInt32) -> Color {
+        let c = rgb(scheme == .dark ? dark : light)
+        return Color(red: c.0, green: c.1, blue: c.2)
     }
 
     static func reminderText(_ date: Date, relativeTo now: Date) -> String {
@@ -52,12 +58,15 @@ struct TodoReminderBadge: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            let overdue = !completed && date < timeline.date
-            let color: Color = completed ? .secondary : overdue ? TodoStyle.overdue : .secondary
-            Text(completed ? date.formatted(date: .abbreviated, time: .shortened) : TodoStyle.reminderText(date, relativeTo: timeline.date))
+            let isToday = Calendar.current.isDate(date, inSameDayAs: timeline.date)
+            let time = date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+                .locale(Locale(identifier: "en_GB")))
+            let visible = isToday ? time : completed ? date.formatted(date: .abbreviated, time: .shortened)
+                : TodoStyle.reminderText(date, relativeTo: timeline.date)
+            Text(visible)
                 .font(.system(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(color)
+                .foregroundStyle(TodoStyle.secondary)
                 .fixedSize()
                 .help(date.formatted(date: .complete, time: .shortened))
                 .accessibilityLabel("提醒时间：\(date.formatted(date: .complete, time: .shortened))")
@@ -82,31 +91,20 @@ struct TodoTaskRow: View {
     @State private var rowWidth: CGFloat = 500
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
+    @State private var handleHovered = false
+    @State private var moreHovered = false
+    @FocusState private var actionsFocused: Bool
+    @FocusState private var reminderFocused: Bool
     @State private var showReminder = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if canDrag, let dragState {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 28)
-                    .overlay {
-                        TodoDragHandle(id: todo.id, title: todo.title, state: dragState) {
-                            let renderer = ImageRenderer(content: TodoDragPreview(title: todo.title, notes: todo.notes,
-                                reminderAt: todo.reminderAt, width: rowWidth, scheme: colorScheme))
-                            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
-                            return renderer.nsImage
-                        }
-                    }
-                    .accessibilityLabel("拖动调整\(todo.title)的顺序")
-            }
+        HStack(alignment: .top, spacing: 12) {
             Button(action: onToggle) {
                 Image(systemName: todo.completedAt == nil ? "circle" : "checkmark.circle.fill")
-                    .font(.system(size: 19, weight: .light))
+                    .font(.system(size: 20, weight: .light))
                     .contentTransition(.symbolEffect(.replace, options: .nonRepeating))
-                    .foregroundStyle(todo.completedAt == nil ? Color.secondary.opacity(0.8) : TodoStyle.accent)
-                    .frame(width: 26, height: 28)
+                    .foregroundStyle(todo.completedAt == nil ? TodoStyle.secondary : TodoStyle.ink)
+                    .frame(width: 23, height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -126,7 +124,8 @@ struct TodoTaskRow: View {
                     } else {
                         Image(systemName: "calendar.badge.plus")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(TodoStyle.secondary)
+                            .opacity(hovered || reminderFocused ? 1 : 0)
                             .frame(minWidth: 24)
                     }
                 }
@@ -134,28 +133,54 @@ struct TodoTaskRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($reminderFocused)
             .help("更改提醒日期与时间")
             .accessibilityLabel("更改\(todo.title)的提醒时间")
             .popover(isPresented: $showReminder, arrowEdge: .bottom) {
                 TodoReminderPicker(date: todo.reminderAt, completed: todo.completedAt != nil, onSave: onReminder)
             }
 
+        }
+        .padding(.vertical, 12)
+        .frame(minHeight: 57)
+        .overlay(alignment: .topLeading) {
+            if canDrag, let dragState {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 11))
+                    .foregroundStyle(TodoStyle.secondary)
+                    .opacity(hovered || handleHovered ? 1 : 0.38)
+                    .frame(width: 19, height: 31)
+                    .overlay {
+                        TodoDragHandle(id: todo.id, title: todo.title, state: dragState) {
+                            let renderer = ImageRenderer(content: TodoDragPreview(title: todo.title, notes: todo.notes,
+                                reminderAt: todo.reminderAt, width: rowWidth, scheme: colorScheme))
+                            renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+                            return renderer.nsImage
+                        }
+                    }
+                    .onHover { handleHovered = $0 }
+                    .accessibilityLabel("拖动调整\(todo.title)的顺序")
+                    .offset(x: -20, y: 10)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
             Menu { taskActions } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 28)
+                    .font(.system(size: 12))
+                    .foregroundStyle(TodoStyle.secondary)
+                    .frame(width: 19, height: 28)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .focused($actionsFocused)
+            .onHover { moreHovered = $0 }
+            .opacity(hovered || actionsFocused || moreHovered ? 1 : 0)
             .help("更多操作")
             .accessibilityLabel("\(todo.title)的更多操作")
+            .offset(x: 20, y: 12)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 10)
-        .frame(minHeight: 50)
         .contentShape(Rectangle())
         .background(hovered ? TodoStyle.accent.opacity(0.045) : .clear, in: .rect(cornerRadius: 8))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
@@ -189,8 +214,8 @@ struct TodoTaskRow: View {
     private var taskText: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(todo.title)
-                .font(.system(size: 14))
-                .foregroundStyle(todo.completedAt == nil ? .primary : .secondary)
+                .font(.system(size: 16))
+                .foregroundStyle(todo.completedAt == nil ? TodoStyle.ink : TodoStyle.secondary)
                 .strikethrough(todo.completedAt != nil)
                 .help(todo.title)
                 .lineLimit(3)
@@ -202,9 +227,9 @@ struct TodoTaskRow: View {
                     .lineLimit(1)
             }
             if showSource, let list = todo.list {
-                Label(list.name, systemImage: list.displayedIcon)
+                Text(list.name)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(TodoStyle.secondary)
                     .lineLimit(1)
             }
         }
@@ -313,6 +338,7 @@ struct TodoComposer: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($focused)
+                .onAppear { focused = true }
                 .onSubmit { if !isEmpty { onSubmit() } }
             Image(systemName: "return")
                 .font(.system(size: 13))

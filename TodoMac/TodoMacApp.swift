@@ -31,8 +31,40 @@ struct TodoMacApp: App {
                 NSApp.appearance = (AppTheme(rawValue: value) ?? .system).appearance
             }
         }
-        .defaultSize(width: 980, height: 680)
+        .defaultSize(width: 1040, height: 660)
+        .commands { TodoWindowCommands() }
 
         Settings { AppSettingsView() }
+    }
+}
+
+
+struct TodoWindowActions {
+    var newTask: (() -> Void)?
+    var newList: (() -> Void)?
+    var search: (() -> Void)?
+}
+
+extension FocusedValues {
+    @Entry var todoWindowCommands: TodoWindowActions?
+}
+
+struct TodoWindowCommands: Commands {
+    @FocusedValue(\.todoWindowCommands) private var actions
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("新建待办…") { actions?.newTask?() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(actions?.newTask == nil)
+            Button("新建清单…") { actions?.newList?() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(actions?.newList == nil)
+        }
+        CommandGroup(after: .textEditing) {
+            Button("搜索待办…") { actions?.search?() }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(actions?.search == nil)
+        }
     }
 }
